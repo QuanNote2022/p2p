@@ -11,6 +11,7 @@ interface UsePeerConnectionOptions {
   onICECandidate: (candidate: RTCIceCandidateInit) => void
   onRemoteStream: (stream: MediaStream) => void
   onDataChannel: (channel: RTCDataChannel) => void
+  onDataChannelCreated: (channel: RTCDataChannel) => void
   onConnectionStateChange: (state: PeerConnectionState) => void
 }
 
@@ -19,6 +20,7 @@ export function usePeerConnection({
   onICECandidate,
   onRemoteStream,
   onDataChannel,
+  onDataChannelCreated,
   onConnectionStateChange,
 }: UsePeerConnectionOptions) {
   const pcRef = useRef<RTCPeerConnection | null>(null)
@@ -68,10 +70,12 @@ export function usePeerConnection({
 
   const createOffer = useCallback(async (): Promise<RTCSessionDescriptionInit> => {
     const pc = createPeerConnection()
+    const channel = pc.createDataChannel('chat')
+    onDataChannelCreated(channel)
     const offer = await pc.createOffer()
     await pc.setLocalDescription(offer)
     return pc.localDescription!.toJSON()
-  }, [createPeerConnection])
+  }, [createPeerConnection, onDataChannelCreated])
 
   const createAnswer = useCallback(
     async (offer: RTCSessionDescriptionInit): Promise<RTCSessionDescriptionInit> => {

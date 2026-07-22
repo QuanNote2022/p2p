@@ -34,10 +34,16 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   const handleICECandidate = useCallback((candidate: RTCIceCandidateInit) => {
     candidatesRef.current.push(candidate)
     // Update share URL with accumulated candidates
+    const baseUrl = window.location.origin + window.location.pathname
     if (role === 'caller' && shareUrl) {
-      const baseUrl = window.location.origin + window.location.pathname
       const data = {
         offer: parseSignalingUrl(shareUrl).offer,
+        candidates: candidatesRef.current,
+      }
+      setShareUrl(buildSignalingUrl(baseUrl, data))
+    } else if (role === 'callee' && shareUrl) {
+      const data = {
+        answer: parseSignalingUrl(shareUrl).answer,
         candidates: candidatesRef.current,
       }
       setShareUrl(buildSignalingUrl(baseUrl, data))
@@ -71,6 +77,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
     onICECandidate: handleICECandidate,
     onRemoteStream: handleRemoteStream,
     onDataChannel: handleDataChannel,
+    onDataChannelCreated: handleDataChannel,
     onConnectionStateChange: handleConnectionStateChange,
   })
 
@@ -108,7 +115,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
                 await addICECandidate(candidate)
               }
             }
-            const data = { answer, candidates: [] }
+            const data = { answer, candidates: candidatesRef.current }
             const url = buildSignalingUrl(baseUrl, data)
             setShareUrl(url)
             setPhase('exchanging')
