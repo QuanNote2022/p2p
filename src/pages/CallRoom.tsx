@@ -28,7 +28,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   const [answerUrl, setAnswerUrl] = useState('')
   const [connectionState, setConnectionState] = useState<PeerConnectionState>('new')
 
-  const dataChannelRef = useRef<RTCDataChannel | null>(null)
+  const [dataChannel, setDataChannel] = useState<RTCDataChannel | null>(null)
   const candidatesRef = useRef<RTCIceCandidateInit[]>([])
 
   const handleICECandidate = useCallback((candidate: RTCIceCandidateInit) => {
@@ -50,7 +50,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   }, [])
 
   const handleDataChannel = useCallback((channel: RTCDataChannel) => {
-    dataChannelRef.current = channel
+    setDataChannel(channel)
   }, [])
 
   const handleConnectionStateChange = useCallback((state: PeerConnectionState) => {
@@ -74,7 +74,9 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
     onConnectionStateChange: handleConnectionStateChange,
   })
 
-  const { messages, sendMessage, isOpen: isDataChannelOpen } = useDataChannel(dataChannelRef.current)
+  const { messages, sendMessage, isOpen: isDataChannelOpen } = useDataChannel(dataChannel)
+
+  const streamRef = useRef<MediaStream | null>(null)
 
   // Initialize media and start connection
   useEffect(() => {
@@ -83,6 +85,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
     async function init() {
       try {
         stream = await getLocalMediaStream()
+        streamRef.current = stream
         setLocalStream(stream)
 
         const baseUrl = window.location.origin + window.location.pathname
@@ -121,6 +124,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
 
     return () => {
       if (stream) stopMediaStream(stream)
+      if (streamRef.current) stopMediaStream(streamRef.current)
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -140,6 +144,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
       }
     } catch (err) {
       setError('处理应答失败：' + (err instanceof Error ? err.message : '未知错误'))
+      setPhase('error')
     }
   }
 
