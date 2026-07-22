@@ -59,7 +59,12 @@
       "Bash(reg query *)",
       "Bash(ls /d)",
       "Bash(ls /e)",
-      "Read(//c/Users/Riu/AppData/Local/Android/**)"
+      "Read(//c/Users/Riu/AppData/Local/Android/**)",
+      "Bash(git remote *)",
+      "Bash(git branch *)",
+      "Bash(git push *)",
+      "Bash(gh run *)",
+      "Bash(gh auth *)"
     ]
   }
 }
