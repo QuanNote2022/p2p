@@ -30,7 +30,7 @@ export function isSecureContext(): boolean {
 export function isWebRTCSupported(): boolean {
   return !!(
     navigator.mediaDevices?.getUserMedia &&
-    window.RTCPeerConnection &&
-    window.RTCSessionDescription
+    'RTCPeerConnection' in window &&
+    'RTCSessionDescription' in window
   )
 }
