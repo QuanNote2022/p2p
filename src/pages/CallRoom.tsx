@@ -27,25 +27,26 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   const [shareUrl, setShareUrl] = useState('')
   const [answerUrl, setAnswerUrl] = useState('')
   const [connectionState, setConnectionState] = useState<PeerConnectionState>('new')
+  const [isChatOpen, setIsChatOpen] = useState(true)
 
   const [dataChannel, setDataChannel] = useState<RTCDataChannel | null>(null)
   const candidatesRef = useRef<RTCIceCandidateInit[]>([])
 
+  // PiP drag state
+  const [pipPos, setPipPos] = useState({ x: -1, y: -1 }) // -1 = default (bottom-right)
+  const pipRef = useRef<HTMLDivElement>(null)
+  const dragStart = useRef({ pipX: 0, pipY: 0, touchX: 0, touchY: 0 })
+
   const handleICECandidate = useCallback((candidate: RTCIceCandidateInit) => {
     candidatesRef.current.push(candidate)
-    // Update share URL with accumulated candidates
     const baseUrl = window.location.origin + window.location.pathname
     if (role === 'caller' && shareUrl) {
-      const data = {
-        offer: parseSignalingUrl(shareUrl).offer,
-        candidates: candidatesRef.current,
-      }
+      const parsed = parseSignalingUrl(shareUrl)
+      const data = { offer: parsed.offer, candidates: candidatesRef.current }
       setShareUrl(buildSignalingUrl(baseUrl, data))
     } else if (role === 'callee' && shareUrl) {
-      const data = {
-        answer: parseSignalingUrl(shareUrl).answer,
-        candidates: candidatesRef.current,
-      }
+      const parsed = parseSignalingUrl(shareUrl)
+      const data = { answer: parsed.answer, candidates: candidatesRef.current }
       setShareUrl(buildSignalingUrl(baseUrl, data))
     }
   }, [role, shareUrl])
@@ -98,18 +99,15 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
         const baseUrl = window.location.origin + window.location.pathname
 
         if (role === 'caller') {
-          // Caller: create offer
           const offer = await createOffer()
           const data = { offer, candidates: [] }
           const url = buildSignalingUrl(baseUrl, data)
           setShareUrl(url)
           setPhase('waiting-for-peer')
         } else if (role === 'callee' && initialSignalUrl) {
-          // Callee: parse offer from URL and create answer
           const signalData = parseSignalingUrl(initialSignalUrl)
           if (signalData.offer) {
             const answer = await createAnswer(signalData.offer)
-            // Add any ICE candidates from the offer URL
             if (signalData.candidates) {
               for (const candidate of signalData.candidates) {
                 await addICECandidate(candidate)
@@ -177,6 +175,43 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
     }
   }
 
+  // PiP drag handlers
+  const handleDragStart = (clientX: number, clientY: number) => {
+    const rect = pipRef.current?.getBoundingClientRect()
+    dragStart.current = {
+      pipX: rect?.left ?? 0,
+      pipY: rect?.top ?? 0,
+      touchX: clientX,
+      touchY: clientY,
+    }
+  }
+
+  const handleDragMove = (clientX: number, clientY: number) => {
+    const dx = clientX - dragStart.current.touchX
+    const dy = clientY - dragStart.current.touchY
+    setPipPos({
+      x: dragStart.current.pipX + dx,
+      y: dragStart.current.pipY + dy,
+    })
+  }
+
+  const handleDragEnd = () => {
+    // Snap to nearest edge
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    setPipPos(prev => {
+      const centerX = prev.x + 75 // half of pip width (150px)
+      const centerY = prev.y + 100 // half of pip height (~200px)
+      const snapX = centerX < vw / 2 ? 12 : vw - 162
+      const snapY = centerY < vh / 2 ? 12 : vh - 224
+      return { x: snapX, y: snapY }
+    })
+  }
+
+  const pipStyle: React.CSSProperties = pipPos.x >= 0
+    ? { position: 'fixed', left: pipPos.x, top: pipPos.y, zIndex: 10, cursor: 'move' }
+    : { position: 'absolute', bottom: '80px', right: '16px', zIndex: 10, cursor: 'move' }
+
   if (phase === 'error') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', gap: '16px' }}>
@@ -189,16 +224,25 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh' }}>
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', position: 'relative' }}>
         {/* Video area */}
-        <div style={{ flex: 1, display: 'flex', gap: '8px', padding: '8px' }}>
-          <div style={{ flex: 1 }}>
-            <VideoPlayer stream={remoteStream} label="对方" />
-          </div>
-          <div style={{ width: '200px', position: 'absolute', bottom: '80px', right: '16px' }}>
-            <VideoPlayer stream={localStream} muted label="我" />
-          </div>
+        <div style={{ flex: 1, position: 'relative' }}>
+          <VideoPlayer stream={remoteStream} label="对方" />
+        </div>
+
+        {/* Draggable PiP - local video */}
+        <div
+          ref={pipRef}
+          style={{ ...pipStyle, width: '150px', touchAction: 'none' }}
+          onMouseDown={(e) => { e.preventDefault(); handleDragStart(e.clientX, e.clientY); }}
+          onMouseMove={(e) => { if (e.buttons === 1) handleDragMove(e.clientX, e.clientY); }}
+          onMouseUp={handleDragEnd}
+          onTouchStart={(e) => { const t = e.touches[0]; handleDragStart(t.clientX, t.clientY); }}
+          onTouchMove={(e) => { const t = e.touches[0]; handleDragMove(t.clientX, t.clientY); }}
+          onTouchEnd={handleDragEnd}
+        >
+          <VideoPlayer stream={localStream} muted label="我" />
         </div>
 
         {/* Status bar */}
@@ -211,7 +255,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
           <div style={{ padding: '16px', background: '#16213e', borderTop: '1px solid #333' }}>
             <div style={{ marginBottom: '8px', fontSize: '14px' }}>
               {role === 'caller' && phase === 'waiting-for-peer'
-                ? '分享此链接给对方：'
+                ? '分享此链接给对方（可通过微信/短信发送）：'
                 : role === 'callee'
                 ? '将以下链接分享回给发起方：'
                 : '等待对方打开链接...'}
@@ -228,16 +272,16 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
                   border: '1px solid #444',
                   background: '#1a1a2e',
                   color: '#eee',
-                  fontSize: '12px',
+                  fontSize: '11px',
                 }}
               />
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(shareUrl)
+                  navigator.clipboard?.writeText(shareUrl)
                 }}
-                style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', background: '#0f3460', color: '#eee', cursor: 'pointer' }}
+                style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', background: '#0f3460', color: '#eee', cursor: 'pointer', whiteSpace: 'nowrap' }}
               >
-                复制
+                复制链接
               </button>
             </div>
 
@@ -281,8 +325,42 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
         />
       </div>
 
+      {/* Chat panel toggle button (always visible) */}
+      <button
+        onClick={() => setIsChatOpen(!isChatOpen)}
+        style={{
+          position: 'fixed',
+          right: isChatOpen ? '312px' : '12px',
+          top: '50%',
+          transform: 'translateY(-50%)',
+          zIndex: 20,
+          width: '32px',
+          height: '60px',
+          borderRadius: '8px 0 0 8px',
+          border: 'none',
+          background: '#0f3460',
+          color: '#eee',
+          cursor: 'pointer',
+          fontSize: '16px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          transition: 'right 0.2s',
+        }}
+        title={isChatOpen ? '收起聊天' : '展开聊天'}
+      >
+        {isChatOpen ? '›' : '‹'}
+      </button>
+
       {/* Chat panel */}
-      <ChatPanel messages={messages} onSendMessage={sendMessage} isOpen={isDataChannelOpen} />
+      <div style={{
+        width: isChatOpen ? '300px' : '0',
+        transition: 'width 0.2s',
+        overflow: 'hidden',
+        flexShrink: 0,
+      }}>
+        <ChatPanel messages={messages} onSendMessage={sendMessage} isOpen={isDataChannelOpen} />
+      </div>
     </div>
   )
 }
