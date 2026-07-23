@@ -1,9 +1,22 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import type { PeerConnectionState } from '../types/webrtc'
 
-const STUN_SERVERS: RTCIceServer[] = [
+const ICE_SERVERS: RTCIceServer[] = [
+  // STUN servers (for NAT type discovery)
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.stunprotocol.org:3478' },
+  { urls: 'stun:stun.miwifi.com:3478' },
+  // TURN server (relay for symmetric NAT / mobile data)
+  // 免费方案: 在 https://metered.ca 注册获取 TURN 凭证 (5GB/月 免费额度)
+  // 或使用 Twilio Network Traversal Service
+  // 取消下面注释并填入你的 TURN 服务器:
+  // {
+  //   urls: 'turn:your-turn-server.com:3478',
+  //   username: 'your-username',
+  //   credential: 'your-password',
+  // },
 ]
 
 interface UsePeerConnectionOptions {
@@ -28,7 +41,7 @@ export function usePeerConnection({
   const [connectionState, setConnectionState] = useState<PeerConnectionState>('new')
 
   const createPeerConnection = useCallback((): RTCPeerConnection => {
-    const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS })
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS })
 
     pc.onicecandidate = (event) => {
       if (event.candidate) {

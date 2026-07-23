@@ -27,6 +27,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   const [shareUrl, setShareUrl] = useState('')
   const [answerUrl, setAnswerUrl] = useState('')
   const [connectionState, setConnectionState] = useState<PeerConnectionState>('new')
+  const [iceCandidates, setIceCandidates] = useState({ host: 0, srflx: 0, relay: 0 })
   const [isChatOpen, setIsChatOpen] = useState(true)
 
   const [dataChannel, setDataChannel] = useState<RTCDataChannel | null>(null)
@@ -39,6 +40,14 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
 
   const handleICECandidate = useCallback((candidate: RTCIceCandidateInit) => {
     candidatesRef.current.push(candidate)
+    // Track candidate types for diagnostics
+    const candStr = candidate.candidate || ''
+    setIceCandidates(prev => {
+      if (candStr.includes(' typ host')) return { ...prev, host: prev.host + 1 }
+      if (candStr.includes(' typ srflx')) return { ...prev, srflx: prev.srflx + 1 }
+      if (candStr.includes(' typ relay')) return { ...prev, relay: prev.relay + 1 }
+      return prev
+    })
     const baseUrl = window.location.origin + window.location.pathname
     if (role === 'caller' && shareUrl) {
       const parsed = parseSignalingUrl(shareUrl)
@@ -246,8 +255,16 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
         </div>
 
         {/* Status bar */}
-        <div style={{ textAlign: 'center', padding: '8px', color: '#999', fontSize: '14px' }}>
-          房间: {roomCode} | 状态: {connectionState === 'connected' ? '已连接' : phase === 'waiting-for-peer' ? '等待对方加入' : phase === 'exchanging' ? '建立连接中...' : connectionState}
+        <div style={{ textAlign: 'center', padding: '8px', color: '#999', fontSize: '13px' }}>
+          房间: {roomCode} | {connectionState === 'connected' ? '✅ 已连接' : phase === 'waiting-for-peer' ? '⏳ 等待对方加入' : phase === 'exchanging' ? '🔄 建立连接中...' : connectionState}
+          {(phase === 'exchanging' || connectionState === 'connecting') && (
+            <span style={{ marginLeft: 8, color: '#666' }}>
+              ICE: host={iceCandidates.host} srflx={iceCandidates.srflx} relay={iceCandidates.relay}
+              {iceCandidates.srflx === 0 && iceCandidates.relay === 0 && (
+                <span style={{ color: '#f59e0b', marginLeft: 4 }}>(需要TURN服务器)</span>
+              )}
+            </span>
+          )}
         </div>
 
         {/* Share URL area (waiting phase) */}
