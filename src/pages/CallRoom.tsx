@@ -32,15 +32,15 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
 
   const [dataChannel, setDataChannel] = useState<RTCDataChannel | null>(null)
   const candidatesRef = useRef<RTCIceCandidateInit[]>([])
+  const seenCandidatesRef = useRef<Set<string>>(new Set())
 
   // PiP drag state
-  const [pipPos, setPipPos] = useState({ x: -1, y: -1 }) // -1 = default (bottom-right)
+  const [pipPos, setPipPos] = useState({ x: -1, y: -1 })
   const pipRef = useRef<HTMLDivElement>(null)
   const dragStart = useRef({ pipX: 0, pipY: 0, touchX: 0, touchY: 0 })
 
   const handleICECandidate = useCallback((candidate: RTCIceCandidateInit) => {
     candidatesRef.current.push(candidate)
-    // Track candidate types for diagnostics
     const candStr = candidate.candidate || ''
     setIceCandidates(prev => {
       if (candStr.includes(' typ host')) return { ...prev, host: prev.host + 1 }
@@ -48,15 +48,14 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
       if (candStr.includes(' typ relay')) return { ...prev, relay: prev.relay + 1 }
       return prev
     })
+    // Continuously update share URL with all accumulated candidates
     const baseUrl = window.location.origin + window.location.pathname
     if (role === 'caller' && shareUrl) {
       const parsed = parseSignalingUrl(shareUrl)
-      const data = { offer: parsed.offer, candidates: candidatesRef.current }
-      setShareUrl(buildSignalingUrl(baseUrl, data))
+      setShareUrl(buildSignalingUrl(baseUrl, { offer: parsed.offer, candidates: candidatesRef.current }))
     } else if (role === 'callee' && shareUrl) {
       const parsed = parseSignalingUrl(shareUrl)
-      const data = { answer: parsed.answer, candidates: candidatesRef.current }
-      setShareUrl(buildSignalingUrl(baseUrl, data))
+      setShareUrl(buildSignalingUrl(baseUrl, { answer: parsed.answer, candidates: candidatesRef.current }))
     }
   }, [role, shareUrl])
 
@@ -95,23 +94,57 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
 
   const streamRef = useRef<MediaStream | null>(null)
 
+  // Poll peer URL for new ICE candidates
+  const pollPeerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const addNewCandidates = useCallback(async (url: string) => {
+    try {
+      const data = parseSignalingUrl(url)
+      if (!data.candidates) return
+      for (const cand of data.candidates) {
+        const key = cand.candidate || ''
+        if (key && !seenCandidatesRef.current.has(key)) {
+          seenCandidatesRef.current.add(key)
+          await addICECandidate(cand)
+        }
+      }
+    } catch {
+      // ignore parse errors during polling
+    }
+  }, [addICECandidate])
+
+  // Start ICE candidate polling when exchanging
+  useEffect(() => {
+    if (phase !== 'exchanging') return
+    // Poll every 1.5s for 60s
+    let elapsed = 0
+    pollPeerRef.current = setInterval(async () => {
+      elapsed += 1.5
+      if (role === 'caller' && answerUrl) {
+        await addNewCandidates(answerUrl)
+      } else if (role === 'callee' && initialSignalUrl) {
+        await addNewCandidates(initialSignalUrl)
+      }
+      if (elapsed >= 60 || connectionState === 'connected') {
+        if (pollPeerRef.current) clearInterval(pollPeerRef.current)
+      }
+    }, 1500)
+    return () => {
+      if (pollPeerRef.current) clearInterval(pollPeerRef.current)
+    }
+  }, [phase, role, answerUrl, initialSignalUrl, addNewCandidates, connectionState])
+
   // Initialize media and start connection
   useEffect(() => {
     let stream: MediaStream | null = null
-
     async function init() {
       try {
         stream = await getLocalMediaStream()
         streamRef.current = stream
         setLocalStream(stream)
-
         const baseUrl = window.location.origin + window.location.pathname
-
         if (role === 'caller') {
           const offer = await createOffer()
-          const data = { offer, candidates: [] }
-          const url = buildSignalingUrl(baseUrl, data)
-          setShareUrl(url)
+          setShareUrl(buildSignalingUrl(baseUrl, { offer, candidates: candidatesRef.current }))
           setPhase('waiting-for-peer')
         } else if (role === 'callee' && initialSignalUrl) {
           const signalData = parseSignalingUrl(initialSignalUrl)
@@ -119,12 +152,11 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
             const answer = await createAnswer(signalData.offer)
             if (signalData.candidates) {
               for (const candidate of signalData.candidates) {
+                seenCandidatesRef.current.add(candidate.candidate || '')
                 await addICECandidate(candidate)
               }
             }
-            const data = { answer, candidates: candidatesRef.current }
-            const url = buildSignalingUrl(baseUrl, data)
-            setShareUrl(url)
+            setShareUrl(buildSignalingUrl(baseUrl, { answer, candidates: candidatesRef.current }))
             setPhase('exchanging')
           }
         }
@@ -133,9 +165,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
         setPhase('error')
       }
     }
-
     init()
-
     return () => {
       if (stream) stopMediaStream(stream)
       if (streamRef.current) stopMediaStream(streamRef.current)
@@ -151,6 +181,7 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
         await setRemoteDescription(signalData.answer)
         if (signalData.candidates) {
           for (const candidate of signalData.candidates) {
+            seenCandidatesRef.current.add(candidate.candidate || '')
             await addICECandidate(candidate)
           }
         }
@@ -187,32 +218,17 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   // PiP drag handlers
   const handleDragStart = (clientX: number, clientY: number) => {
     const rect = pipRef.current?.getBoundingClientRect()
-    dragStart.current = {
-      pipX: rect?.left ?? 0,
-      pipY: rect?.top ?? 0,
-      touchX: clientX,
-      touchY: clientY,
-    }
+    dragStart.current = { pipX: rect?.left ?? 0, pipY: rect?.top ?? 0, touchX: clientX, touchY: clientY }
   }
-
   const handleDragMove = (clientX: number, clientY: number) => {
-    const dx = clientX - dragStart.current.touchX
-    const dy = clientY - dragStart.current.touchY
-    setPipPos({
-      x: dragStart.current.pipX + dx,
-      y: dragStart.current.pipY + dy,
-    })
+    setPipPos({ x: dragStart.current.pipX + (clientX - dragStart.current.touchX), y: dragStart.current.pipY + (clientY - dragStart.current.touchY) })
   }
-
   const handleDragEnd = () => {
-    // Snap to nearest edge
     const vw = window.innerWidth
     const vh = window.innerHeight
     setPipPos(prev => {
-      const centerX = prev.x + 75 // half of pip width (150px)
-      const centerY = prev.y + 100 // half of pip height (~200px)
-      const snapX = centerX < vw / 2 ? 12 : vw - 162
-      const snapY = centerY < vh / 2 ? 12 : vh - 224
+      const snapX = (prev.x + 75) < vw / 2 ? 12 : vw - 162
+      const snapY = (prev.y + 100) < vh / 2 ? 12 : vh - 224
       return { x: snapX, y: snapY }
     })
   }
@@ -224,10 +240,8 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   if (phase === 'error') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', gap: '16px' }}>
-        <div style={{ background: '#dc2626', padding: '16px 24px', borderRadius: '8px' }}>{error}</div>
-        <button onClick={onLeave} style={{ padding: '12px 24px', borderRadius: '8px', border: 'none', background: '#374151', color: '#eee', cursor: 'pointer' }}>
-          返回首页
-        </button>
+        <div style={{ background: '#dc2626', padding: '16px  24px', borderRadius: '8px' }}>{error}</div>
+        <button onClick={onLeave} style={{ padding: '12px 24px', borderRadius: '8px', border: 'none', background: '#374151', color: '#eee', cursor: 'pointer' }}>返回首页</button>
       </div>
     )
   }
@@ -235,12 +249,9 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', position: 'relative' }}>
-        {/* Video area */}
         <div style={{ flex: 1, position: 'relative' }}>
           <VideoPlayer stream={remoteStream} label="对方" />
         </div>
-
-        {/* Draggable PiP - local video */}
         <div
           ref={pipRef}
           style={{ ...pipStyle, width: '150px', touchAction: 'none' }}
@@ -253,8 +264,6 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
         >
           <VideoPlayer stream={localStream} muted label="我" />
         </div>
-
-        {/* Status bar */}
         <div style={{ textAlign: 'center', padding: '8px', color: '#999', fontSize: '13px' }}>
           房间: {roomCode} | {connectionState === 'connected' ? '✅ 已连接' : phase === 'waiting-for-peer' ? '⏳ 等待对方加入' : phase === 'exchanging' ? '🔄 建立连接中...' : connectionState}
           {(phase === 'exchanging' || connectionState === 'connecting') && (
@@ -266,116 +275,34 @@ export function CallRoom({ role, roomCode, initialSignalUrl, onLeave }: CallRoom
             </span>
           )}
         </div>
-
-        {/* Share URL area (waiting phase) */}
         {(phase === 'waiting-for-peer' || phase === 'exchanging') && (
           <div style={{ padding: '16px', background: '#16213e', borderTop: '1px solid #333' }}>
             <div style={{ marginBottom: '8px', fontSize: '14px' }}>
               {role === 'caller' && phase === 'waiting-for-peer'
                 ? '分享此链接给对方（可通过微信/短信发送）：'
-                : role === 'callee'
-                ? '将以下链接分享回给发起方：'
-                : '等待对方打开链接...'}
+                : role === 'callee' ? '将以下链接分享回给发起方：' : '等待对方打开链接...'}
             </div>
             <div style={{ display: 'flex', gap: '8px' }}>
-              <input
-                type="text"
-                value={shareUrl}
-                readOnly
-                style={{
-                  flex: 1,
-                  padding: '8px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid #444',
-                  background: '#1a1a2e',
-                  color: '#eee',
-                  fontSize: '11px',
-                }}
-              />
-              <button
-                onClick={() => {
-                  navigator.clipboard?.writeText(shareUrl)
-                }}
-                style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', background: '#0f3460', color: '#eee', cursor: 'pointer', whiteSpace: 'nowrap' }}
-              >
-                复制链接
-              </button>
+              <input type="text" value={shareUrl} readOnly style={{ flex: 1, padding: '8px 12px', borderRadius: '8px', border: '1px solid #444', background: '#1a1a2e', color: '#eee', fontSize: '11px' }} />
+              <button onClick={() => { navigator.clipboard?.writeText(shareUrl) }} style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', background: '#0f3460', color: '#eee', cursor: 'pointer', whiteSpace: 'nowrap' }}>复制链接</button>
             </div>
-
             {role === 'caller' && phase === 'waiting-for-peer' && (
               <div style={{ marginTop: '16px' }}>
                 <div style={{ marginBottom: '8px', fontSize: '14px' }}>对方打开后，粘贴返回的链接：</div>
                 <div style={{ display: 'flex', gap: '8px' }}>
-                  <input
-                    type="text"
-                    value={answerUrl}
-                    onChange={(e) => setAnswerUrl(e.target.value)}
-                    placeholder="粘贴对方返回的链接..."
-                    style={{
-                      flex: 1,
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid #444',
-                      background: '#1a1a2e',
-                      color: '#eee',
-                    }}
-                  />
-                  <button
-                    onClick={handleAnswerSubmitted}
-                    style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', background: '#1e40af', color: '#eee', cursor: 'pointer' }}
-                  >
-                    确认
-                  </button>
+                  <input type="text" value={answerUrl} onChange={(e) => setAnswerUrl(e.target.value)} placeholder="粘贴对方返回的链接..." style={{ flex: 1, padding: '8px 12px', borderRadius: '8px', border: '1px solid #444', background: '#1a1a2e', color: '#eee' }} />
+                  <button onClick={handleAnswerSubmitted} style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', background: '#1e40af', color: '#eee', cursor: 'pointer' }}>确认</button>
                 </div>
               </div>
             )}
           </div>
         )}
-
-        {/* Controls */}
-        <CallControls
-          onHangup={handleHangup}
-          onToggleAudio={handleToggleAudio}
-          onToggleVideo={handleToggleVideo}
-          isAudioEnabled={isAudioOn}
-          isVideoEnabled={isVideoOn}
-        />
+        <CallControls onHangup={handleHangup} onToggleAudio={handleToggleAudio} onToggleVideo={handleToggleVideo} isAudioEnabled={isAudioOn} isVideoEnabled={isVideoOn} />
       </div>
-
-      {/* Chat panel toggle button (always visible) */}
-      <button
-        onClick={() => setIsChatOpen(!isChatOpen)}
-        style={{
-          position: 'fixed',
-          right: isChatOpen ? '312px' : '12px',
-          top: '50%',
-          transform: 'translateY(-50%)',
-          zIndex: 20,
-          width: '32px',
-          height: '60px',
-          borderRadius: '8px 0 0 8px',
-          border: 'none',
-          background: '#0f3460',
-          color: '#eee',
-          cursor: 'pointer',
-          fontSize: '16px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          transition: 'right 0.2s',
-        }}
-        title={isChatOpen ? '收起聊天' : '展开聊天'}
-      >
+      <button onClick={() => setIsChatOpen(!isChatOpen)} style={{ position: 'fixed', right: isChatOpen ? '312px' : '12px', top: '50%', transform: 'translateY(-50%)', zIndex: 20, width: '32px', height: '60px', borderRadius: '8px 0 0 8px', border: 'none', background: '#0f3460', color: '#eee', cursor: 'pointer', fontSize: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'right 0.2s' }} title={isChatOpen ? '收起聊天' : '展开聊天'}>
         {isChatOpen ? '›' : '‹'}
       </button>
-
-      {/* Chat panel */}
-      <div style={{
-        width: isChatOpen ? '300px' : '0',
-        transition: 'width 0.2s',
-        overflow: 'hidden',
-        flexShrink: 0,
-      }}>
+      <div style={{ width: isChatOpen ? '300px' : '0', transition: 'width 0.2s', overflow: 'hidden', flexShrink: 0 }}>
         <ChatPanel messages={messages} onSendMessage={sendMessage} isOpen={isDataChannelOpen} />
       </div>
     </div>
