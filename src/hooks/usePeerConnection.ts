@@ -5,18 +5,28 @@ const ICE_SERVERS: RTCIceServer[] = [
   // STUN servers (for NAT type discovery)
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:stun.stunprotocol.org:3478' },
-  { urls: 'stun:stun.miwifi.com:3478' },
-  // TURN server (relay for symmetric NAT / mobile data)
-  // 免费方案: 在 https://metered.ca 注册获取 TURN 凭证 (5GB/月 免费额度)
-  // 或使用 Twilio Network Traversal Service
-  // 取消下面注释并填入你的 TURN 服务器:
-  // {
-  //   urls: 'turn:your-turn-server.com:3478',
-  //   username: 'your-username',
-  //   credential: 'your-password',
-  // },
+  { urls: 'stun:stun.relay.metered.ca:80' },
+  // TURN servers (relay for symmetric NAT / mobile data)
+  {
+    urls: 'turn:global.relay.metered.ca:80',
+    username: '62554286b84fa4ecca0abbce',
+    credential: 'YPFO6NLtaI5ikS+6',
+  },
+  {
+    urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+    username: '62554286b84fa4ecca0abbce',
+    credential: 'YPFO6NLtaI5ikS+6',
+  },
+  {
+    urls: 'turn:global.relay.metered.ca:443',
+    username: '62554286b84fa4ecca0abbce',
+    credential: 'YPFO6NLtaI5ikS+6',
+  },
+  {
+    urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+    username: '62554286b84fa4ecca0abbce',
+    credential: 'YPFO6NLtaI5ikS+6',
+  },
 ]
 
 interface UsePeerConnectionOptions {
